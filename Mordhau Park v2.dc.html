@@ -1029,10 +1029,67 @@ const openUrl = url => { if (url) window.open(url, '_blank', 'noopener'); };
 // donateUrl may contain {amount}, e.g. https://paypal.me/name/{amount}EUR
 const donateLink = amt => (S.donateUrl || '').replace('{amount}', String(amt == null ? '' : amt).replace(/[^0-9.,]/g, ''));
 
+// Every page has its own address: <root>/<page>/ ; a news article: news/?id=<id> ; a zone: zones/?zone=<key>.
+// The folders <page>/index.html are generated copies of this file (HomepageCMS build_pages, reads THIS list)
+// with <base href="../">, so document.baseURI always points at the site root (also in the local CMS: /edit/).
+const PAGES = ['news', 'media', 'features', 'content', 'upcoming', 'vote', 'donate', 'zones', 'rules', 'rep', 'howto', 'about', 'press', 'contact'];
+const PAGE_SET = new Set(PAGES);
+const DEFAULT_ZONE = 'tavern';
+const ROOT = new URL('./', document.baseURI).href;
+// Without a <base> (e.g. the source file opened directly) relative paths would follow pushState into the page folder;
+// a <base> inserted now keeps them at the root (a base URL is frozen when the element is added).
+try { if (!document.querySelector('base[href]')) { const b = document.createElement('base'); b.href = ROOT; document.head.prepend(b); } } catch (e) {}
+const siteRoot = () => ROOT;
+const routeFromUrl = () => {
+  const root = siteRoot();
+  const here = location.href.split('#')[0].split('?')[0];
+  let seg = '';
+  try { seg = here.startsWith(root) ? decodeURIComponent(here.slice(root.length).split('/')[0]) : ''; } catch (e) {}
+  const page = PAGE_SET.has(seg) ? seg : 'home';
+  const q = new URLSearchParams(location.search);
+  const r = { page, newsId: null };
+  const id = q.get('id'), zk = q.get('zone');
+  if (page === 'news' && id && (C.news || []).some(n => String(n.id) === id)) r.newsId = (C.news || []).find(n => String(n.id) === id).id;
+  if (page === 'zones') r.zone = zk && (C.zones || []).some(z => z.key === zk) ? zk : DEFAULT_ZONE;
+  return r;
+};
+const urlOf = (page, newsId, zone) => {
+  const q = new URLSearchParams();
+  if (page === 'news' && newsId != null) q.set('id', String(newsId));
+  if (page === 'zones' && zone && zone !== DEFAULT_ZONE) q.set('zone', zone);
+  if (new URLSearchParams(location.search).has('mobile')) q.set('mobile', '');  // keep the mobile preview switch
+  const qs = q.toString().replace(/=(&|$)/g, '$1');
+  return siteRoot() + (page === 'home' ? '' : page + '/') + (qs ? '?' + qs : '');
+};
+
 class Component extends DCLogic {
-  state = { lang: this.props.defaultLang ?? 'en', page: this.props.startPage ?? 'home', zone: 'tavern', vSort: 'top', vFilter: 'all', vCat: 'all', cCat: 'all', lb: null, newsId: null, newsTag: 'all', give: 10, giveCustom: '', donMsg: null };
+  state = { lang: this.props.defaultLang ?? 'en', page: this.props.startPage ?? 'home', zone: 'tavern', vSort: 'top', vFilter: 'all', vCat: 'all', cCat: 'all', lb: null, newsId: null, newsTag: 'all', give: 10, giveCustom: '', donMsg: null, ...routeFromUrl() };
+
+  // Keeps the address bar in step with the shown page: new page / article = new history entry, zone tab = replace.
+  syncUrl() {
+    const s = this.state;
+    const page = hiddenPages().has(s.page) && !window.MZ_EDIT ? 'home' : s.page;
+    const key = page + '|' + (page === 'news' && s.newsId != null ? s.newsId : '');
+    const push = this.__routeKey !== undefined && this.__routeKey !== key;
+    this.__routeKey = key;
+    const url = urlOf(page, s.newsId, s.zone);
+    if (url !== location.href.split('#')[0]) { try { history[push ? 'pushState' : 'replaceState'](null, '', url); } catch (e) {} }
+    const lang = s.lang;
+    const nv = (C.nav || []).find(n => n.page === page);
+    const art = page === 'news' && s.newsId != null ? (C.news || []).find(n => n.id === s.newsId) : null;
+    const name = art ? loc(art.title, lang) : nv ? loc(nv.label, lang) : page === 'donate' ? loc((C.texts || {}).donate, lang) : '';
+    const title = name ? name + ' – Mordhau Zones' : 'Mordhau Zones';
+    if (document.title !== title) document.title = title;
+  }
+  componentDidUpdate() { this.syncUrl(); }
 
   componentDidMount() {
+    if (!this.__routeInit) {
+      this.__routeInit = true;
+      // browser back/forward: show the page of the address
+      window.addEventListener('popstate', () => this.setState({ ...routeFromUrl(), lb: null, menu: false, donMsg: null }, () => window.scrollTo({ top: 0 })));
+    }
+    this.syncUrl();
     const onR = () => { const mob = window.innerWidth < 900 || /[?&]mobile/.test(location.search); document.documentElement.toggleAttribute('data-mob', mob); if (mob !== this.state.mob) this.setState({ mob, menu: mob ? this.state.menu : false }); };
     onR(); window.addEventListener('resize', onR);
     window.addEventListener('keydown', e => {
